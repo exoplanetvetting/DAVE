@@ -3,7 +3,7 @@ import matplotlib.pyplot as mp
 import numpy as np
 
 from matplotlib.patches import Ellipse
-from scipy.stats import chi2
+from scipy.stats import chi2, f
 
 
 
@@ -45,9 +45,10 @@ def computeProbabilityOfObservedOffset(x, y, p=None):
     -----------
     probOffset
         (float) Probability that input point is consistent with mean
-        of distribution.
+        of distribution. NaN if there are only two points.
     chiSquare
-        (float) The chi squared of the point. For highly inconsistent points
+        (float) The chi squared of the point, i.e. Hotelling's T^2
+        statistic. For highly inconsistent points
         the computed probability of offset flatlines at zero. The chisquare
         value can then be used to estimate the relative consistencies of
         different points.
@@ -55,7 +56,13 @@ def computeProbabilityOfObservedOffset(x, y, p=None):
 
     Notes:
     ---------
-    See ``plotErrorEllipse`` for a description of the algorithm
+    See ``plotErrorEllipse`` for a description of the algorithm.
+
+    Because the covariance is estimated from the same N points, the
+    chi squared does not follow a chi-square distribution with 2 degrees
+    of freedom. Instead (N-2)/(2(N-1)) * chiSquare follows an F distribution
+    with (2, N-2) degrees of freedom (Hotelling's T^2 test), which is
+    used to compute ``probOffset``.
     """
 
     if p is None:
@@ -64,11 +71,16 @@ def computeProbabilityOfObservedOffset(x, y, p=None):
     assert(len(p) == 2)
 
     assert(len(x) == len(y))
-    if len(x) < 2:
+    n = len(x)
+    if n < 2:
         raise ValueError("Need at least two points to compute probability of offset")
+    if n < 3:
+        # Two points always lie on a line, so their covariance is singular
+        return np.nan, np.nan
 
     mu = np.array([np.mean(x), np.mean(y)])
-    cov = np.cov(x, y) / np.sqrt(len(x))
+    # Covariance of the mean of n points
+    cov = np.cov(x, y) / float(n)
 
     eigenVals, eigenVecs = np.linalg.eigh(cov)
     v1 = eigenVecs[:, 0]
@@ -80,7 +92,7 @@ def computeProbabilityOfObservedOffset(x, y, p=None):
     offset_sigma = offset_pix / sigma
 
     s = np.sum(offset_sigma**2)
-    probOffset = chi2.cdf(s, 2)
+    probOffset = f.cdf((n - 2.) / (2. * (n - 1.)) * s, 2, n - 2)
 
     return probOffset, s
 
@@ -139,8 +151,10 @@ def plotErrorEllipse(x, y, prob=[.68, .95, .997], **kwargs):
     The above proceedure will give you confidence intervals for the
     distribution (e.g the p=.95 ellipse will contain 95% of the points in the
     distribution. To get the confidence interval on the mean, divde the
-    covariance matrix in the first step by :math:`\sqrt{N}` where N is the
-    number of input points.
+    covariance matrix in the first step by N where N is the
+    number of input points, and replace the chi^2 value by the
+    Hotelling T^2 value 2(N-1)/(N-2) * F(2, N-2), because the covariance is
+    estimated from the same points. No ellipse is drawn for two points.
 
     """
 
@@ -169,9 +183,14 @@ def plotErrorEllipse(x, y, prob=[.68, .95, .997], **kwargs):
     if 'color' not in kwargs:
         kwargs['color'] = 'r'
 
-    # Dividing by root N gives the covariance matrix for the location of
+    n = len(x)
+    if n < 3:
+        # Covariance of two points is singular
+        return
+
+    # Dividing by N gives the covariance matrix for the location of
     # the mean.
-    cov = np.cov(x, y) / np.sqrt(len(x))
+    cov = np.cov(x, y) / float(n)
 
     eigenVals, eigenVecs = np.linalg.eig(cov)
     v1 = eigenVecs[:, 0]
@@ -181,7 +200,8 @@ def plotErrorEllipse(x, y, prob=[.68, .95, .997], **kwargs):
 
     ax = mp.gca()
     for p in prob:
-        scale = inverseChiSquare(1-p)  # Convert prob to chisq
+        # Convert prob to Hotelling T^2
+        scale = 2. * (n - 1.) / (n - 2.) * f.ppf(p, 2, n - 2)
         sma = np.sqrt(scale * eigenVals[0])
         smi = np.sqrt(scale * eigenVals[1])
         ell = Ellipse(xy=[muX,muY], width=2 * sma, height=2 * smi,
